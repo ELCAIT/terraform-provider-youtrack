@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -20,9 +21,10 @@ import (
 )
 
 var (
-	_ resource.Resource                = &nestedGroupResource{}
-	_ resource.ResourceWithConfigure   = &nestedGroupResource{}
-	_ resource.ResourceWithImportState = &nestedGroupResource{}
+	_ resource.Resource                   = &nestedGroupResource{}
+	_ resource.ResourceWithConfigure      = &nestedGroupResource{}
+	_ resource.ResourceWithImportState    = &nestedGroupResource{}
+	_ resource.ResourceWithValidateConfig = &nestedGroupResource{}
 )
 
 const (
@@ -62,6 +64,7 @@ type nestedGroupResourceModel struct {
 	Updaters                       types.Set    `tfsdk:"updaters"`
 	AutoJoin                       types.Bool   `tfsdk:"auto_join"`
 	AutoJoinDomain                 types.String `tfsdk:"auto_join_domain"`
+	IsCustomerGroup                types.Bool   `tfsdk:"is_customer_group"`
 }
 
 func (r *nestedGroupResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -129,6 +132,20 @@ func (r *nestedGroupResource) Schema(_ context.Context, _ resource.SchemaRequest
 				Computed:    true,
 				Description: "Domain used for automatic joining. Typically used with auto_join.",
 			},
+			nestedGroupAttrIsCustomerGroup: schema.BoolAttribute{
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(false),
+				Description: "Whether the group is a helpdesk customer group (YouTrack 2026.2 or later), whose members see each other's " +
+					"tickets in the helpdesk projects it is added to (see `youtrack_helpdesk_customer_group`). A customer group " +
+					"cannot have subgroups and grants no roles. A group's kind is fixed when it is created, so changing this " +
+					"replaces the group. Defaults to `false`.",
+				// Not boolplanmodifier.RequiresReplace: a group from before this
+				// attribute existed has null in state, which that would replace.
+				PlanModifiers: []planmodifier.Bool{
+					helpers.RequiresReplaceBool,
+				},
+			},
 		},
 	}
 }
@@ -145,9 +162,13 @@ func (r *nestedGroupResource) Create(ctx context.Context, req resource.CreateReq
 		return
 	}
 
-	created, err := r.client.CreateGroup(ctx, newNestedGroupPayload(plan.Name.ValueString()))
+	created, err := r.client.CreateGroup(ctx, newNestedGroupPayload(plan.Name.ValueString(), plan.IsCustomerGroup.ValueBool()))
 	if err != nil {
 		resp.Diagnostics.AddError(errCreatingNestedGroup, fmt.Sprintf("Could not create nested group: %v", err))
+		return
+	}
+
+	if !r.checkCustomerGroupCreated(ctx, plan.IsCustomerGroup.ValueBool(), created, &resp.Diagnostics) {
 		return
 	}
 
@@ -237,16 +258,20 @@ func (r *nestedGroupResource) Delete(ctx context.Context, req resource.DeleteReq
 		return
 	}
 
-	allUsers, err := r.client.GetAllUsersGroup(ctx)
-	if err != nil {
-		resp.Diagnostics.AddError(errDeletingNestedGroup, fmt.Sprintf("Could not resolve successor group: %v", err))
+	if err := r.deleteGroup(ctx, state.ID.ValueString()); err != nil {
+		resp.Diagnostics.AddError(errDeletingNestedGroup, fmt.Sprintf("Could not delete nested group: %v", err))
+	}
+}
+
+// ValidateConfig rejects a configuration YouTrack would refuse, before any API call.
+func (r *nestedGroupResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var config nestedGroupResourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &config)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	err = r.client.DeleteGroup(ctx, state.ID.ValueString(), allUsers.ID)
-	if err != nil && !youtrack.IsNotFoundError(err) {
-		resp.Diagnostics.AddError(errDeletingNestedGroup, fmt.Sprintf("Could not delete nested group: %v", err))
-	}
+	validateCustomerGroupConfig(config, &resp.Diagnostics)
 }
 
 func (r *nestedGroupResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {

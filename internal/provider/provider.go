@@ -160,6 +160,7 @@ func (p *youtrackProvider) Resources(_ context.Context) []func() resource.Resour
 		settings.NewBackupSettingsResource,
 		settings.NewGlobalSettingsResource,
 		settings.NewGlobalTimeTrackingSettingsResource,
+		NewHelpdeskCustomerGroupResource,
 		NewIssueLinkTypeResource,
 		settings.NewMailboxIntegrationSettingsResource,
 		NewMailboxResource,

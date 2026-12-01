@@ -38,6 +38,7 @@ resource "youtrack_nested_group" "devops" {
 - `auto_join` (Boolean) Whether matching users are auto-joined to this group.
 - `auto_join_domain` (String) Domain used for automatic joining. Typically used with auto_join.
 - `description` (String) Group description.
+- `is_customer_group` (Boolean) Whether the group is a helpdesk customer group (YouTrack 2026.2 or later), whose members see each other's tickets in the helpdesk projects it is added to (see `youtrack_helpdesk_customer_group`). A customer group cannot have subgroups and grants no roles. A group's kind is fixed when it is created, so changing this replaces the group. Defaults to `false`.
 - `own_user_logins` (Set of String) Direct users in the group, identified by login.
 - `require_two_factor_authentication` (Boolean) Whether users in this group must use two-factor authentication.
 - `sub_group_names` (Set of String) Direct subgroups of this group, identified by group name.

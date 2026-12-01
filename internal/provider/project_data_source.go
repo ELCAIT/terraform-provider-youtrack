@@ -38,6 +38,7 @@ type projectDataSourceModel struct {
 	LeaderLogin types.String `tfsdk:"leader_login"`
 	Archived    types.Bool   `tfsdk:"archived"`
 	Template    types.Bool   `tfsdk:"template"`
+	Helpdesk    types.Bool   `tfsdk:"helpdesk"`
 }
 
 const (
@@ -83,6 +84,10 @@ func (d *projectDataSource) Schema(_ context.Context, _ datasource.SchemaRequest
 				Computed:    true,
 				Description: "Whether the project is a template.",
 			},
+			"helpdesk": schema.BoolAttribute{
+				Computed:    true,
+				Description: "Whether the project is a helpdesk project.",
+			},
 		},
 	}
 }
@@ -116,6 +121,7 @@ func (m *projectDataSourceModel) fromAPIModel(project *youtrack.Project) {
 	m.Description = helpers.StringOrNull(project.Description)
 	m.Archived = types.BoolValue(project.Archived)
 	m.Template = types.BoolValue(project.Template)
+	m.Helpdesk = types.BoolValue(project.IsHelpdesk())
 	m.LeaderLogin = types.StringNull()
 	if project.Leader != nil {
 		m.LeaderLogin = types.StringValue(project.Leader.Login)

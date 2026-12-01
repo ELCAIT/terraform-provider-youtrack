@@ -11,9 +11,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-func newNestedGroupPayload(name string) youtrack.NestedGroup {
+func newNestedGroupPayload(name string, isCustomerGroup bool) youtrack.NestedGroup {
 	return youtrack.NestedGroup{
 		Name:                 name,
+		IsCustomerGroup:      isCustomerGroup,
 		OwnUsers:             make([]youtrack.User, 0),
 		SubGroups:            make([]youtrack.NestedGroup, 0),
 		RequireTwoFactorAuth: false,
@@ -37,6 +38,7 @@ func (r *nestedGroupResource) mapAPIToModel(
 	model.RequireTwoFactorAuthentication = types.BoolValue(apiGroup.RequireTwoFactorAuth)
 	model.AutoJoin = types.BoolValue(apiGroup.AutoJoin)
 	model.AutoJoinDomain = types.StringValue(apiGroup.AutoJoinDomain)
+	model.IsCustomerGroup = types.BoolValue(apiGroup.IsCustomerGroup)
 
 	ownUserLogins := extractUserLogins(apiGroup.OwnUsers)
 	subGroupNames := extractSubGroupNames(apiGroup.SubGroups)

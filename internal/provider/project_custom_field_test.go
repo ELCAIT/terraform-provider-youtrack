@@ -5,6 +5,9 @@ package provider
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 
 	helpers "github.com/elcait/terraform-provider-youtrack/internal/helpers"
@@ -197,4 +200,74 @@ func TestDeriveProjectCustomFieldTypeFromFieldTypeIDInvalid(t *testing.T) {
 
 	_, err := deriveProjectCustomFieldTypeFromFieldTypeID("mystery[1]")
 	helpers.AssertFieldEqual(t, "error is returned", err != nil, true)
+}
+
+func TestReplacedTemplateBundle(t *testing.T) {
+	t.Parallel()
+
+	const project = "Support"
+	attachment := func(field, id, name, kind string) *youtrack.ProjectCustomField {
+		return &youtrack.ProjectCustomField{
+			Field:  &youtrack.CustomFieldIDRef{Name: field},
+			Bundle: &youtrack.BundleRef{ID: id, Name: name, Type: kind},
+		}
+	}
+	ours := attachment("Priority", "171-9", "Helpdesk priorities", bundleTypeEnum)
+
+	tests := []struct {
+		name     string
+		previous *youtrack.ProjectCustomField
+		project  string
+		wantID   string
+	}{
+		{name: "helpdesk priorities", previous: attachment("Priority", "171-3", "Support priorities", bundleTypeEnum), wantID: "171-3"},
+		{name: "helpdesk types", previous: attachment("Type", "171-4", "Support types", bundleTypeEnum), wantID: "171-4"},
+		{name: "helpdesk states", previous: attachment("State", "173-3", "Support states", bundleTypeState), wantID: "173-3"},
+		{name: "default template owned bundle", previous: attachment("Subsystem", "202-4", "Support: Subsystem", bundleTypeOwned), wantID: "202-4"},
+		{name: "scrum template state bundle", previous: attachment("State", "173-5", "SupportState63574519-5613-4302-a964-54101dc77e07", bundleTypeState), wantID: "173-5"},
+		{name: "kanban template stage bundle", previous: attachment("Stage", "173-6", "SupportStagec49a729a-921a-4dce-9ffe-4a55deb324a9", bundleTypeState), wantID: "173-6"},
+		// Bundles that only look like template bundles are left alone.
+		{name: "user bundle starting with the project name", previous: attachment("Priority", "171-7", "Support Team priorities", bundleTypeEnum)},
+		{name: "short project name", project: "S", previous: attachment("Priority", "171-3", "Support priorities", bundleTypeEnum)},
+		{name: "template name of another field", previous: attachment("Priority", "171-4", "Support types", bundleTypeEnum)},
+		{name: "project and field name without a UUID", previous: attachment("State", "173-7", "SupportStateBackup", bundleTypeState)},
+		{name: "shared bundle", previous: attachment("Priority", "171-0", "Priorities", bundleTypeEnum)},
+		{name: "user bundle type", previous: attachment("Assignee", "13-1", "Support: Assignee", "UserBundle")},
+		{name: "same bundle", previous: ours},
+		{name: "field not attached before"},
+		{name: "no bundle before", previous: &youtrack.ProjectCustomField{Field: &youtrack.CustomFieldIDRef{Name: "Priority"}}},
+		{name: "no field name", previous: &youtrack.ProjectCustomField{Bundle: &youtrack.BundleRef{ID: "171-3", Name: "Support priorities", Type: bundleTypeEnum}}},
+		{name: "project without a name", project: "-", previous: attachment("Priority", "171-3", " priorities", bundleTypeEnum)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			projectName := project
+			switch tc.project {
+			case "":
+			case "-":
+				projectName = ""
+			default:
+				projectName = tc.project
+			}
+
+			got := replacedTemplateBundle(tc.previous, ours, projectName)
+			gotID := ""
+			if got != nil {
+				gotID = got.ID
+			}
+			helpers.AssertFieldEqual(t, "bundle to delete", gotID, tc.wantID)
+		})
+	}
+}
+
+func TestIsBundleInUseError(t *testing.T) {
+	t.Parallel()
+
+	helpers.AssertFieldEqual(t, "400", isBundleInUseError(&youtrack.HTTPError{StatusCode: http.StatusBadRequest}), true)
+	helpers.AssertFieldEqual(t, "wrapped 400", isBundleInUseError(fmt.Errorf("delete: %w", &youtrack.HTTPError{StatusCode: http.StatusBadRequest})), true)
+	helpers.AssertFieldEqual(t, "403", isBundleInUseError(&youtrack.HTTPError{StatusCode: http.StatusForbidden}), false)
+	helpers.AssertFieldEqual(t, "other error", isBundleInUseError(errors.New("boom")), false)
 }
