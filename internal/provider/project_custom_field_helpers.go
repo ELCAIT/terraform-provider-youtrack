@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	youtrack "github.com/elcait/youtrack-api-client/client"
@@ -33,19 +34,57 @@ func (r *projectCustomFieldResource) previousAttachment(ctx context.Context, pro
 	return attached, err
 }
 
+// helpdeskTemplateBundleSuffixes are the suffixes the helpdesk template puts
+// after the project name in the names of the bundles it creates, per field.
+var helpdeskTemplateBundleSuffixes = map[string]string{
+	"Priority": " priorities",
+	"Type":     " types",
+	"State":    " states",
+}
+
+// templateBundleUUIDPattern matches the UUID the scrum and kanban templates
+// append to the project and field names ("SupportState6357…").
+var templateBundleUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// isTemplateBundleName reports whether bundleName is the exact name a YouTrack
+// project template gives the bundle it creates for field fieldName in project
+// projectName (checked on 2026.2 and 2026.3):
+//   - helpdesk: "<project> priorities", "<project> types", "<project> states";
+//   - default: "<project>: <field>", as "Support: Subsystem";
+//   - scrum and kanban: "<project><field><UUID>".
+//
+// A bundle that merely starts with the project name, such as "Support Team
+// priorities", is not one.
+func isTemplateBundleName(bundleName, projectName, fieldName string) bool {
+	if projectName == "" || fieldName == "" {
+		return false
+	}
+
+	if suffix, ok := helpdeskTemplateBundleSuffixes[fieldName]; ok && bundleName == projectName+suffix {
+		return true
+	}
+
+	if bundleName == projectName+": "+fieldName {
+		return true
+	}
+
+	uuid, ok := strings.CutPrefix(bundleName, projectName+fieldName)
+	return ok && templateBundleUUIDPattern.MatchString(uuid)
+}
+
 // replacedTemplateBundle returns the bundle that a template attachment used
-// before it was moved to another bundle, when that bundle belongs to the
-// project's template: an enum, state or owned bundle whose name starts with
-// the project's name, as YouTrack names the bundles a template creates
-// ("Support priorities", "Support: Subsystem"). It returns nil otherwise, and
-// for a bundle shared with other projects such as "Priorities".
+// before it was moved to another bundle, when that bundle is the one the
+// project's template created for the field: an enum, state or owned bundle
+// with exactly the name the template gives it (see isTemplateBundleName). It
+// returns nil otherwise, for a bundle shared with other projects such as
+// "Priorities", and for a bundle of the user's that only looks similar.
 func replacedTemplateBundle(previous, current *youtrack.ProjectCustomField, projectName string) *youtrack.BundleRef {
-	if previous == nil || previous.Bundle == nil || current == nil || current.Bundle == nil || projectName == "" {
+	if previous == nil || previous.Bundle == nil || previous.Field == nil || current == nil || current.Bundle == nil {
 		return nil
 	}
 
 	old := previous.Bundle
-	if old.ID == "" || old.ID == current.Bundle.ID || !strings.HasPrefix(old.Name, projectName) {
+	if old.ID == "" || old.ID == current.Bundle.ID || !isTemplateBundleName(old.Name, projectName, previous.Field.Name) {
 		return nil
 	}
 

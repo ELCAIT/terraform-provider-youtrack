@@ -77,3 +77,47 @@ func TestFixedAfterCreateBool(t *testing.T) {
 		})
 	}
 }
+
+func TestRequiresReplaceBool(t *testing.T) {
+	t.Parallel()
+
+	existing := tftypes.NewValue(tftypes.Object{}, map[string]tftypes.Value{})
+	absent := tftypes.NewValue(tftypes.Object{}, nil)
+
+	tests := []struct {
+		name        string
+		state       tftypes.Value
+		plan        tftypes.Value
+		prior       types.Bool
+		planned     types.Bool
+		wantPlan    types.Bool
+		wantReplace bool
+	}{
+		{name: "create", state: absent, plan: existing, prior: types.BoolNull(), planned: types.BoolValue(true), wantPlan: types.BoolValue(true)},
+		{name: "destroy", state: existing, plan: absent, prior: types.BoolValue(true), planned: types.BoolNull(), wantPlan: types.BoolNull()},
+		{name: "unchanged", state: existing, plan: existing, prior: types.BoolValue(false), planned: types.BoolValue(false), wantPlan: types.BoolValue(false)},
+		{name: "changed", state: existing, plan: existing, prior: types.BoolValue(false), planned: types.BoolValue(true), wantPlan: types.BoolValue(true), wantReplace: true},
+		{name: "unknown plan", state: existing, plan: existing, prior: types.BoolValue(false), planned: types.BoolUnknown(), wantPlan: types.BoolUnknown()},
+		// A state from before the attribute existed, planned against its Default.
+		{name: "state without the attribute", state: existing, plan: existing, prior: types.BoolNull(), planned: types.BoolValue(false), wantPlan: types.BoolUnknown()},
+		{name: "state without the attribute, set in config", state: existing, plan: existing, prior: types.BoolNull(), planned: types.BoolValue(true), wantPlan: types.BoolUnknown()},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := planmodifier.BoolRequest{
+				State:      tfsdk.State{Raw: tc.state},
+				Plan:       tfsdk.Plan{Raw: tc.plan},
+				StateValue: tc.prior,
+				PlanValue:  tc.planned,
+			}
+			resp := &planmodifier.BoolResponse{PlanValue: req.PlanValue}
+			RequiresReplaceBool.PlanModifyBool(context.Background(), req, resp)
+
+			AssertFieldEqual(t, "PlanValue", resp.PlanValue, tc.wantPlan)
+			AssertFieldEqual(t, "RequiresReplace", resp.RequiresReplace, tc.wantReplace)
+		})
+	}
+}

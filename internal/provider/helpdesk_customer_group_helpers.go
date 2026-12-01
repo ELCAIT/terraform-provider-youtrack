@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 
 	youtrack "github.com/elcait/youtrack-api-client/client"
 )
@@ -21,7 +22,9 @@ const (
 	errHelpdeskCustomerGroupImportIDInvalid = "Invalid import ID format. Expected: {project_id}/{group_id}"
 	errHelpdeskCustomerGroupAddFmt          = "Could not add customer group to helpdesk project " +
 		"(the project must be a helpdesk project and the group a customer group): %v"
-	errHelpdeskCustomerGroupAutoShareFmt = "Customer group was added to the helpdesk project, but setting auto-share failed: %v"
+	errHelpdeskCustomerGroupAutoShareFmt = "Setting auto-share of the customer group failed, so it was removed from the helpdesk project again: %v"
+	errHelpdeskCustomerGroupRollbackFmt  = "Setting auto-share of the customer group failed: %v. Removing the group from the helpdesk project " +
+		"again failed too, so it is left in the project's customer groups without Terraform tracking it; remove it in YouTrack: %v"
 
 	helpdeskCustomerGroupAttrProjectID = "project_id"
 	helpdeskCustomerGroupAttrGroupID   = "group_id"
@@ -30,6 +33,28 @@ const (
 
 func helpdeskCustomerGroupID(projectID, groupID string) string {
 	return projectID + "/" + groupID
+}
+
+// addToCatalog adds a customer group to the catalog of a helpdesk project and
+// sets its auto-share, and returns the detail of an error, or "" on success.
+// When setting auto-share fails, the group is removed from the catalog again:
+// Create saves no state on error, so a group left there would be untracked.
+func (r *helpdeskCustomerGroupResource) addToCatalog(ctx context.Context, projectID, groupID string, autoShare bool) string {
+	if err := r.client.AddHelpdeskCustomerGroup(ctx, projectID, groupID); err != nil {
+		return fmt.Sprintf(errHelpdeskCustomerGroupAddFmt, err)
+	}
+
+	err := r.setAutoShare(ctx, projectID, groupID, autoShare)
+	if err == nil {
+		return ""
+	}
+
+	// Removing the group from the catalog also turns its auto-share off.
+	if rollbackErr := r.client.RemoveHelpdeskCustomerGroup(ctx, projectID, groupID); rollbackErr != nil {
+		return fmt.Sprintf(errHelpdeskCustomerGroupRollbackFmt, err, rollbackErr)
+	}
+
+	return fmt.Sprintf(errHelpdeskCustomerGroupAutoShareFmt, err)
 }
 
 // setAutoShare turns auto-share of a customer group of a helpdesk project on or

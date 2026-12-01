@@ -14,7 +14,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -141,8 +140,10 @@ func (r *nestedGroupResource) Schema(_ context.Context, _ resource.SchemaRequest
 					"tickets in the helpdesk projects it is added to (see `youtrack_helpdesk_customer_group`). A customer group " +
 					"cannot have subgroups and grants no roles. A group's kind is fixed when it is created, so changing this " +
 					"replaces the group. Defaults to `false`.",
+				// Not boolplanmodifier.RequiresReplace: a group from before this
+				// attribute existed has null in state, which that would replace.
 				PlanModifiers: []planmodifier.Bool{
-					boolplanmodifier.RequiresReplace(),
+					helpers.RequiresReplaceBool,
 				},
 			},
 		},

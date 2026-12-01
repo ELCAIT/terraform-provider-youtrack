@@ -77,9 +77,11 @@ func (r *projectCustomFieldResource) Schema(_ context.Context, _ resource.Schema
 		Description: "YouTrack project custom field resource. Attaches a global custom field to a project. " +
 			"A field the project already has, as attached by a project template (the Priority, Type and State of a helpdesk " +
 			"project, for instance), is taken over in place. When that moves the field to another bundle, the template's " +
-			"default value is not copied into the new bundle, and the bundle the template created for the project (an enum, " +
-			"state or owned bundle named after the project) is deleted, since YouTrack would otherwise keep it unused even " +
-			"after the project is deleted; a bundle still used elsewhere is left alone.",
+			"default value is not copied into the new bundle, and the bundle the template created for the field is deleted, " +
+			"since YouTrack would otherwise keep it unused even after the project is deleted. Only an enum, state or owned " +
+			"bundle with exactly the name the template gives it is deleted (`<project> priorities`, `<project> types`, " +
+			"`<project> states`, `<project>: <field>`, or the project and field names followed by a UUID); a bundle still " +
+			"used elsewhere is left alone.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:    true,

@@ -30,9 +30,11 @@ const (
 // behaves like YouTrack: auto-share needs the catalog, and removing a group
 // from the catalog turns its auto-share off.
 type fakeHelpdeskAPI struct {
-	lists  map[string][]string // list name -> group IDs
-	status int                 // when not 0, answer every request with it
-	writes []string
+	lists         map[string][]string // list name -> group IDs
+	status        int                 // when not 0, answer every request with it
+	failAutoShare bool                // answer 500 to enabling auto-share
+	failRemove    bool                // answer 500 to removing a group from the catalog
+	writes        []string
 }
 
 func (f *fakeHelpdeskAPI) handler(t *testing.T) http.HandlerFunc {
@@ -56,6 +58,10 @@ func (f *fakeHelpdeskAPI) handler(t *testing.T) http.HandlerFunc {
 				t.Fatalf("decode body: %v", err)
 			}
 			f.writes = append(f.writes, "add "+list+" "+body.ID)
+			if list == testHelpdeskAutoShare && f.failAutoShare {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			if list == testHelpdeskAutoShare && !f.has(testHelpdeskCatalog, body.ID) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -66,6 +72,10 @@ func (f *fakeHelpdeskAPI) handler(t *testing.T) http.HandlerFunc {
 			writeJSON(t, w, body)
 		case http.MethodDelete:
 			f.writes = append(f.writes, "remove "+list+" "+groupID)
+			if list == testHelpdeskCatalog && f.failRemove {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			if !f.has(list, groupID) {
 				w.WriteHeader(http.StatusNotFound)
 				return
@@ -225,4 +235,41 @@ func TestHelpdeskCustomerGroupID(t *testing.T) {
 	helpers.AssertFieldEqual(t, "split ok", ok, true)
 	helpers.AssertFieldEqual(t, "project", projectID, testHelpdeskProject)
 	helpers.AssertFieldEqual(t, "group", groupID, testHelpdeskGroup)
+}
+
+func TestHelpdeskCustomerGroupAddToCatalog(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		autoShare     bool
+		failAutoShare bool
+		failRemove    bool
+		wantInCatalog bool
+		wantShared    bool
+		wantDetail    string
+	}{
+		{name: "without auto-share", wantInCatalog: true},
+		{name: "with auto-share", autoShare: true, wantInCatalog: true, wantShared: true},
+		// Create saves no state on error, so the group must not stay behind.
+		{name: "auto-share fails", autoShare: true, failAutoShare: true, wantDetail: "removed from the helpdesk project again"},
+		{name: "auto-share and rollback fail", autoShare: true, failAutoShare: true, failRemove: true, wantInCatalog: true, wantDetail: "remove it in YouTrack"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			api := &fakeHelpdeskAPI{failAutoShare: tc.failAutoShare, failRemove: tc.failRemove, lists: map[string][]string{}}
+			r := newHelpdeskTestResource(t, api)
+
+			detail := r.addToCatalog(context.Background(), testHelpdeskProject, testHelpdeskGroup, tc.autoShare)
+
+			if (detail == "") != (tc.wantDetail == "") || !strings.Contains(detail, tc.wantDetail) {
+				t.Fatalf("detail = %q, want it to mention %q", detail, tc.wantDetail)
+			}
+			helpers.AssertFieldEqual(t, "in catalog", api.has(testHelpdeskCatalog, testHelpdeskGroup), tc.wantInCatalog)
+			helpers.AssertFieldEqual(t, "auto-shared", api.has(testHelpdeskAutoShare, testHelpdeskGroup), tc.wantShared)
+		})
+	}
 }

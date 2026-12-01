@@ -206,42 +206,60 @@ func TestReplacedTemplateBundle(t *testing.T) {
 	t.Parallel()
 
 	const project = "Support"
-	attachment := func(id, name, kind string) *youtrack.ProjectCustomField {
-		return &youtrack.ProjectCustomField{Bundle: &youtrack.BundleRef{ID: id, Name: name, Type: kind}}
+	attachment := func(field, id, name, kind string) *youtrack.ProjectCustomField {
+		return &youtrack.ProjectCustomField{
+			Field:  &youtrack.CustomFieldIDRef{Name: field},
+			Bundle: &youtrack.BundleRef{ID: id, Name: name, Type: kind},
+		}
 	}
-	ours := attachment("171-9", "Helpdesk priorities", bundleTypeEnum)
+	ours := attachment("Priority", "171-9", "Helpdesk priorities", bundleTypeEnum)
 
 	tests := []struct {
 		name     string
 		previous *youtrack.ProjectCustomField
-		current  *youtrack.ProjectCustomField
+		project  string
 		wantID   string
 	}{
-		{name: "template enum bundle", previous: attachment("171-3", "Support priorities", bundleTypeEnum), current: ours, wantID: "171-3"},
-		{name: "template state bundle", previous: attachment("173-3", "Support states", bundleTypeState), current: ours, wantID: "173-3"},
-		{name: "template owned bundle", previous: attachment("202-4", "Support: Subsystem", bundleTypeOwned), current: ours, wantID: "202-4"},
-		{name: "shared bundle", previous: attachment("171-0", "Priorities", bundleTypeEnum), current: ours},
-		{name: "user bundle", previous: attachment("13-1", "Support: Assignee", "UserBundle"), current: ours},
-		{name: "same bundle", previous: ours, current: ours},
-		{name: "field not attached before", current: ours},
-		{name: "no bundle before", previous: &youtrack.ProjectCustomField{}, current: ours},
+		{name: "helpdesk priorities", previous: attachment("Priority", "171-3", "Support priorities", bundleTypeEnum), wantID: "171-3"},
+		{name: "helpdesk types", previous: attachment("Type", "171-4", "Support types", bundleTypeEnum), wantID: "171-4"},
+		{name: "helpdesk states", previous: attachment("State", "173-3", "Support states", bundleTypeState), wantID: "173-3"},
+		{name: "default template owned bundle", previous: attachment("Subsystem", "202-4", "Support: Subsystem", bundleTypeOwned), wantID: "202-4"},
+		{name: "scrum template state bundle", previous: attachment("State", "173-5", "SupportState63574519-5613-4302-a964-54101dc77e07", bundleTypeState), wantID: "173-5"},
+		{name: "kanban template stage bundle", previous: attachment("Stage", "173-6", "SupportStagec49a729a-921a-4dce-9ffe-4a55deb324a9", bundleTypeState), wantID: "173-6"},
+		// Bundles that only look like template bundles are left alone.
+		{name: "user bundle starting with the project name", previous: attachment("Priority", "171-7", "Support Team priorities", bundleTypeEnum)},
+		{name: "short project name", project: "S", previous: attachment("Priority", "171-3", "Support priorities", bundleTypeEnum)},
+		{name: "template name of another field", previous: attachment("Priority", "171-4", "Support types", bundleTypeEnum)},
+		{name: "project and field name without a UUID", previous: attachment("State", "173-7", "SupportStateBackup", bundleTypeState)},
+		{name: "shared bundle", previous: attachment("Priority", "171-0", "Priorities", bundleTypeEnum)},
+		{name: "user bundle type", previous: attachment("Assignee", "13-1", "Support: Assignee", "UserBundle")},
+		{name: "same bundle", previous: ours},
+		{name: "field not attached before"},
+		{name: "no bundle before", previous: &youtrack.ProjectCustomField{Field: &youtrack.CustomFieldIDRef{Name: "Priority"}}},
+		{name: "no field name", previous: &youtrack.ProjectCustomField{Bundle: &youtrack.BundleRef{ID: "171-3", Name: "Support priorities", Type: bundleTypeEnum}}},
+		{name: "project without a name", project: "-", previous: attachment("Priority", "171-3", " priorities", bundleTypeEnum)},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := replacedTemplateBundle(tc.previous, tc.current, project)
+			projectName := project
+			switch tc.project {
+			case "":
+			case "-":
+				projectName = ""
+			default:
+				projectName = tc.project
+			}
+
+			got := replacedTemplateBundle(tc.previous, ours, projectName)
 			gotID := ""
 			if got != nil {
 				gotID = got.ID
 			}
 			helpers.AssertFieldEqual(t, "bundle to delete", gotID, tc.wantID)
 		})
-	}
-
-	if replacedTemplateBundle(attachment("171-3", "Support priorities", bundleTypeEnum), ours, "") != nil {
-		t.Fatal("a project without a name must not match every bundle")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 // PreserveStateWhenUnconfiguredDescription is the description shared by every
@@ -142,4 +143,41 @@ func (m fixedAfterCreateBoolModifier) PlanModifyBool(_ context.Context, req plan
 	if !req.PlanValue.Equal(req.StateValue) {
 		resp.Diagnostics.AddAttributeError(req.Path, m.summary, m.detail)
 	}
+}
+
+// RequiresReplaceBool is boolplanmodifier.RequiresReplace for an attribute
+// added in a later provider version. A state written before the attribute
+// existed holds null for it; boolplanmodifier.RequiresReplace would plan a
+// replacement of every such resource when it is compared with the schema
+// Default, as on an apply with -refresh=false right after an upgrade. Instead,
+// the value is left to the apply (unknown), which reads it from the API, and
+// no replacement is planned. Any other change requires a replacement.
+var RequiresReplaceBool planmodifier.Bool = requiresReplaceBoolModifier{}
+
+type requiresReplaceBoolModifier struct{}
+
+func (m requiresReplaceBoolModifier) Description(_ context.Context) string {
+	return "Changing this value replaces the resource, except to fill it in on a state written before it existed."
+}
+
+func (m requiresReplaceBoolModifier) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (m requiresReplaceBoolModifier) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		// Create, or destroy: nothing to replace.
+		return
+	}
+
+	if req.StateValue.IsNull() {
+		resp.PlanValue = types.BoolUnknown()
+		return
+	}
+
+	if req.PlanValue.IsUnknown() || req.PlanValue.Equal(req.StateValue) {
+		return
+	}
+
+	resp.RequiresReplace = true
 }

@@ -101,13 +101,8 @@ func (r *helpdeskCustomerGroupResource) Create(ctx context.Context, req resource
 	}
 
 	projectID, groupID := plan.ProjectID.ValueString(), plan.GroupID.ValueString()
-	if err := r.client.AddHelpdeskCustomerGroup(ctx, projectID, groupID); err != nil {
-		resp.Diagnostics.AddError(errCreatingHelpdeskCustomerGroup, fmt.Sprintf(errHelpdeskCustomerGroupAddFmt, err))
-		return
-	}
-
-	if err := r.setAutoShare(ctx, projectID, groupID, plan.AutoShare.ValueBool()); err != nil {
-		resp.Diagnostics.AddError(errCreatingHelpdeskCustomerGroup, fmt.Sprintf(errHelpdeskCustomerGroupAutoShareFmt, err))
+	if detail := r.addToCatalog(ctx, projectID, groupID, plan.AutoShare.ValueBool()); detail != "" {
+		resp.Diagnostics.AddError(errCreatingHelpdeskCustomerGroup, detail)
 		return
 	}
 
