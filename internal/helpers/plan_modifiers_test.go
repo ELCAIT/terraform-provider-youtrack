@@ -41,3 +41,39 @@ func TestPreserveStateWhenUnconfiguredBool(t *testing.T) {
 		})
 	}
 }
+
+func TestFixedAfterCreateBool(t *testing.T) {
+	t.Parallel()
+
+	existingResource := tfsdk.State{Raw: tftypes.NewValue(tftypes.Object{}, map[string]tftypes.Value{})}
+	newResource := tfsdk.State{Raw: tftypes.NewValue(tftypes.Object{}, nil)}
+
+	tests := []struct {
+		name    string
+		state   tfsdk.State
+		prior   types.Bool
+		plan    types.Bool
+		wantErr bool
+	}{
+		{name: "create accepts true", state: newResource, prior: types.BoolNull(), plan: types.BoolValue(true)},
+		{name: "unchanged", state: existingResource, prior: types.BoolValue(true), plan: types.BoolValue(true)},
+		{name: "changed to true", state: existingResource, prior: types.BoolValue(false), plan: types.BoolValue(true), wantErr: true},
+		{name: "changed to false", state: existingResource, prior: types.BoolValue(true), plan: types.BoolValue(false), wantErr: true},
+		{name: "state from before the attribute existed", state: existingResource, prior: types.BoolNull(), plan: types.BoolValue(true)},
+		{name: "unknown plan", state: existingResource, prior: types.BoolValue(false), plan: types.BoolUnknown()},
+	}
+
+	modifier := FixedAfterCreateBool("summary", "detail")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := planmodifier.BoolRequest{State: tc.state, StateValue: tc.prior, PlanValue: tc.plan}
+			resp := &planmodifier.BoolResponse{PlanValue: req.PlanValue}
+			modifier.PlanModifyBool(context.Background(), req, resp)
+
+			AssertFieldEqual(t, "has error", resp.Diagnostics.HasError(), tc.wantErr)
+			AssertFieldEqual(t, "PlanValue", resp.PlanValue, tc.plan)
+		})
+	}
+}

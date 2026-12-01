@@ -430,7 +430,7 @@ func assertResolvedUpdaterIDs(t *testing.T, resolved *youtrack.NestedGroup, want
 }
 
 func TestNewNestedGroupPayload(t *testing.T) {
-	payload := newNestedGroupPayload(testNestedGroupName)
+	payload := newNestedGroupPayload(testNestedGroupName, false)
 
 	if payload.Name != testNestedGroupName {
 		t.Fatalf("payload.Name = %q, want %q", payload.Name, testNestedGroupName)
@@ -476,4 +476,110 @@ func mustStringsFromSet(t *testing.T, setValue types.Set) []string {
 	}
 
 	return values
+}
+
+func TestNestedGroupCustomerGroupKind(t *testing.T) {
+	t.Parallel()
+
+	for _, isCustomerGroup := range []bool{false, true} {
+		payload := newNestedGroupPayload(testNestedGroupName, isCustomerGroup)
+		helpers.AssertFieldEqual(t, "payload.IsCustomerGroup", payload.IsCustomerGroup, isCustomerGroup)
+
+		var model nestedGroupResourceModel
+		var diagnostics diag.Diagnostics
+		(&nestedGroupResource{}).mapAPIToModel(context.Background(), &youtrack.NestedGroup{IsCustomerGroup: isCustomerGroup}, &model, &diagnostics)
+		if diagnostics.HasError() {
+			t.Fatalf(errUnexpectedDiagnosticsFmt, diagnostics)
+		}
+		helpers.AssertFieldEqual(t, "model.IsCustomerGroup", model.IsCustomerGroup.ValueBool(), isCustomerGroup)
+	}
+}
+
+func TestValidateCustomerGroupConfig(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		isCustomerGroup types.Bool
+		subGroups       types.Set
+		wantErr         bool
+	}{
+		{name: "customer group with subgroups", isCustomerGroup: types.BoolValue(true), subGroups: mustStringSet(t, []string{testSubGroupA}), wantErr: true},
+		{name: "customer group without subgroups", isCustomerGroup: types.BoolValue(true), subGroups: mustStringSet(t, nil)},
+		{name: "customer group, subgroups unset", isCustomerGroup: types.BoolValue(true), subGroups: types.SetNull(types.StringType)},
+		{name: "customer group, subgroups unknown", isCustomerGroup: types.BoolValue(true), subGroups: types.SetUnknown(types.StringType)},
+		{name: "standard group with subgroups", isCustomerGroup: types.BoolValue(false), subGroups: mustStringSet(t, []string{testSubGroupA})},
+		{name: "kind unset", isCustomerGroup: types.BoolNull(), subGroups: mustStringSet(t, []string{testSubGroupA})},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var diagnostics diag.Diagnostics
+			validateCustomerGroupConfig(nestedGroupResourceModel{IsCustomerGroup: tc.isCustomerGroup, SubGroupNames: tc.subGroups}, &diagnostics)
+			helpers.AssertFieldEqual(t, "has error", diagnostics.HasError(), tc.wantErr)
+		})
+	}
+}
+
+// TestCheckCustomerGroupCreated covers a YouTrack older than 2026.2, which
+// ignores isCustomerGroup: the standard group it created is deleted again.
+func TestCheckCustomerGroupCreated(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		want        bool
+		created     bool
+		deleteFails bool
+		wantOK      bool
+		wantDelete  bool
+		wantDetail  string
+	}{
+		{name: "standard group", want: false, created: false, wantOK: true},
+		{name: "customer group", want: true, created: true, wantOK: true},
+		{name: "customer group not supported", want: true, created: false, wantDelete: true, wantDetail: "2026.2"},
+		{name: "cleanup fails", want: true, created: false, deleteFails: true, wantDelete: true, wantDetail: "removed by hand"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var deleted []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == apiPathGroups:
+					writeJSON(t, w, []youtrack.NestedGroup{{ID: "1-0", AllUsersGroup: true}})
+				case r.Method == http.MethodGet && r.URL.Path == apiPathGroups+"/"+testNestedGroupID:
+					// DeleteGroup reads the group until it is gone.
+					w.WriteHeader(http.StatusNotFound)
+				case r.Method == http.MethodDelete:
+					deleted = append(deleted, r.URL.Path)
+					if tc.deleteFails {
+						w.WriteHeader(http.StatusForbidden)
+					}
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+
+			client, err := youtrack.NewClient(server.URL, "token")
+			if err != nil {
+				t.Fatalf("new client: %v", err)
+			}
+
+			var diagnostics diag.Diagnostics
+			ok := (&nestedGroupResource{client: client}).checkCustomerGroupCreated(context.Background(), tc.want,
+				&youtrack.NestedGroup{ID: testNestedGroupID, IsCustomerGroup: tc.created}, &diagnostics)
+
+			helpers.AssertFieldEqual(t, "ok", ok, tc.wantOK)
+			helpers.AssertFieldEqual(t, "deleted", len(deleted) > 0, tc.wantDelete)
+			if tc.wantDetail != "" && !strings.Contains(diagnostics.Errors()[0].Detail(), tc.wantDetail) {
+				t.Fatalf("diagnostic detail %q does not mention %q", diagnostics.Errors()[0].Detail(), tc.wantDetail)
+			}
+		})
+	}
 }

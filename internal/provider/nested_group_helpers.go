@@ -10,12 +10,72 @@ import (
 	youtrack "github.com/elcait/youtrack-api-client/client"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 )
 
 const (
 	nestedGroupHolderTypeUser  = "User"
 	nestedGroupHolderTypeGroup = "UserGroup"
+
+	nestedGroupAttrIsCustomerGroup = "is_customer_group"
+	nestedGroupAttrSubGroupNames   = "sub_group_names"
+
+	errInvalidNestedGroupConfig    = "Invalid nested group configuration"
+	errCustomerGroupSubGroups      = "A customer group cannot have subgroups."
+	errCustomerGroupUnsupported    = "YouTrack created a standard group instead of a customer group: customer groups need YouTrack 2026.2 or later."
+	errCustomerGroupCleanupFailFmt = " The standard group it created (%s) could not be deleted and must be removed by hand: %v"
 )
+
+// checkCustomerGroupCreated reports whether the created group is of the kind
+// that was asked for. YouTrack before 2026.2 ignores isCustomerGroup and
+// creates a standard group, which would then be planned for replacement on
+// every apply; it is deleted again and the create fails instead.
+func (r *nestedGroupResource) checkCustomerGroupCreated(
+	ctx context.Context,
+	wantCustomerGroup bool,
+	created *youtrack.NestedGroup,
+	diagnostics *diag.Diagnostics,
+) bool {
+	if !wantCustomerGroup || created.IsCustomerGroup {
+		return true
+	}
+
+	detail := errCustomerGroupUnsupported
+	if err := r.deleteGroup(ctx, created.ID); err != nil {
+		detail += fmt.Sprintf(errCustomerGroupCleanupFailFmt, created.ID, err)
+	}
+	diagnostics.AddError(errCreatingNestedGroup, detail)
+
+	return false
+}
+
+// deleteGroup deletes a group, handing its members to the All Users group as
+// YouTrack requires for a standard group. A group that is already gone is not
+// an error.
+func (r *nestedGroupResource) deleteGroup(ctx context.Context, groupID string) error {
+	allUsers, err := r.client.GetAllUsersGroup(ctx)
+	if err != nil {
+		return fmt.Errorf("could not resolve successor group: %w", err)
+	}
+
+	if err := r.client.DeleteGroup(ctx, groupID, allUsers.ID); err != nil && !youtrack.IsNotFoundError(err) {
+		return err
+	}
+
+	return nil
+}
+
+// validateCustomerGroupConfig rejects subgroups on a customer group, which
+// YouTrack refuses.
+func validateCustomerGroupConfig(config nestedGroupResourceModel, diagnostics *diag.Diagnostics) {
+	if !config.IsCustomerGroup.ValueBool() || config.SubGroupNames.IsNull() || config.SubGroupNames.IsUnknown() {
+		return
+	}
+
+	if len(config.SubGroupNames.Elements()) > 0 {
+		diagnostics.AddAttributeError(path.Root(nestedGroupAttrSubGroupNames), errInvalidNestedGroupConfig, errCustomerGroupSubGroups)
+	}
+}
 
 func (r *nestedGroupResource) resolveMembership(
 	ctx context.Context,

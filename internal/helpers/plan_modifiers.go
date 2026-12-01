@@ -98,3 +98,48 @@ func (m preserveStateWhenUnconfiguredInt64Modifier) PlanModifyInt64(_ context.Co
 		resp.PlanValue = req.StateValue
 	}
 }
+
+// FixedAfterCreateBool returns a planmodifier.Bool for an attribute YouTrack
+// only accepts when the resource is created and that cannot be changed later,
+// where a replacement would destroy data (a project and its issues). Instead
+// of planning that replacement, a change fails the plan with an attribute
+// error whose detail is given. Use it on an Optional+Computed+Default
+// attribute that the API cannot change out of band.
+//
+// The error also blocks `terraform apply -replace`, whose first plan still
+// carries the prior state, so the detail should explain how to recreate the
+// resource deliberately (destroy it first).
+func FixedAfterCreateBool(summary, detail string) planmodifier.Bool {
+	return fixedAfterCreateBoolModifier{summary: summary, detail: detail}
+}
+
+type fixedAfterCreateBoolModifier struct {
+	summary string
+	detail  string
+}
+
+func (m fixedAfterCreateBoolModifier) Description(_ context.Context) string {
+	return "Fails the plan when the value changes after the resource is created."
+}
+
+func (m fixedAfterCreateBoolModifier) MarkdownDescription(ctx context.Context) string {
+	return m.Description(ctx)
+}
+
+func (m fixedAfterCreateBoolModifier) PlanModifyBool(_ context.Context, req planmodifier.BoolRequest, resp *planmodifier.BoolResponse) {
+	if req.State.Raw.IsNull() {
+		// Resource creation, or the second plan of a replacement forced by
+		// another attribute: any value is accepted.
+		return
+	}
+
+	// A null prior value comes from a state written before the attribute
+	// existed; an unknown plan value is only known at apply time.
+	if req.StateValue.IsNull() || req.StateValue.IsUnknown() || req.PlanValue.IsUnknown() {
+		return
+	}
+
+	if !req.PlanValue.Equal(req.StateValue) {
+		resp.Diagnostics.AddAttributeError(req.Path, m.summary, m.detail)
+	}
+}

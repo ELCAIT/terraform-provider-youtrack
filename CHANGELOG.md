@@ -1,3 +1,19 @@
+## 1.7.0
+FEATURES:
+- Add `helpdesk` to `youtrack_project` (and to the `youtrack_project` data source): `helpdesk = true` creates the project from YouTrack's helpdesk template, with reporters, channels and customer groups. YouTrack only makes a project a helpdesk project when it is created, so changing `helpdesk` on an existing project fails the plan rather than recreating the project and deleting its issues; to recreate it deliberately, destroy it first. On a YouTrack without helpdesk projects, the create fails and the standard project YouTrack made is deleted again.
+  - The helpdesk template attaches Priority, Type and State with bundles of the project's own. To set their values, attach your own `youtrack_enum_bundle`/`youtrack_state_bundle` with `youtrack_project_custom_field` and `bundle_name`: the template's attachment is taken over in place.
+- Add helpdesk customer groups (YouTrack 2026.2 or later), which decide which reporters of a helpdesk project see each other's tickets:
+  - `is_customer_group` on `youtrack_nested_group` creates a customer group. A group's kind is fixed when it is created, so changing it replaces the group. A customer group cannot have subgroups, which is refused at plan time. On a YouTrack older than 2026.2, which ignores the flag, the create fails and the standard group YouTrack made is deleted again.
+  - `youtrack_helpdesk_customer_group`: adds a customer group to the customer group catalog of a helpdesk project (`project_id`, its short name or entity ID, and `group_id`) and turns auto-share on or off (`auto_share`, default `false`), so that new tickets of a member are shared with the whole group. It imports by `{project_id}/{group_id}`. Destroying it removes the group from the catalog, which also turns auto-share off. A group removed from the catalog outside of Terraform is added again on the next apply.
+  - Needs `youtrack-api-client` v1.17.0. The catalog and auto-share endpoints are the ones YouTrack's administration UI uses, not part of the documented REST API; verified against YouTrack 2026.2 and 2026.3.
+
+BUG FIXES:
+- `youtrack_project_custom_field` moving a field to another bundle no longer adds the field's previous default value to that bundle, which YouTrack did, for instance `Normal` when taking over the Priority field of a helpdesk project; the plan after the apply then wanted to remove it again.
+- Replacing a `youtrack_nested_group` without changing its name no longer fails with `409 NestedUserGroup is not unique`: the client now waits for YouTrack to apply the delete of the old group.
+
+IMPROVEMENTS:
+- Upgrade `youtrack-api-client` to v1.17.0.
+
 ## 1.6.0
 FEATURES:
 - Add `color_id` to the values of `youtrack_enum_bundle` and `youtrack_state_bundle`: the color style of a value, a number from 0 to 35, from the fixed palette of YouTrack. An ID outside the palette is refused at plan time.

@@ -34,6 +34,7 @@ output "support_project_id" {
 
 - `archived` (Boolean) Whether the project is archived.
 - `description` (String) Description of the project.
+- `helpdesk` (Boolean) Whether the project is a helpdesk project.
 - `id` (String) Entity ID of the project, such as `0-0`.
 - `leader_login` (String) Login of the project owner.
 - `name` (String) Name of the project.

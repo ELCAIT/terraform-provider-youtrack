@@ -11,6 +11,7 @@ import (
 
 	youtrack "github.com/elcait/youtrack-api-client/client"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -35,6 +36,14 @@ const (
 	errMissingProjectID = "Missing project ID"
 
 	errProjectIDRequired = "Project ID is required"
+
+	projectAttrHelpdesk        = "helpdesk"
+	errProjectHelpdeskFixed    = "Cannot change helpdesk on an existing project"
+	errProjectHelpdeskFixedMsg = "YouTrack makes a project a helpdesk project only when it is created, and cannot turn helpdesk " +
+		"on or off afterwards. Recreating the project would delete its issues, so Terraform does not plan it. To recreate the " +
+		"project deliberately, destroy it first (terraform destroy -target=<address>), then apply."
+	errProjectHelpdeskUnsupported = "YouTrack created a standard project instead of a helpdesk project: this YouTrack version does not support helpdesk projects."
+	errProjectCleanupFailFmt      = " The project it created (%s) could not be deleted and must be removed by hand: %v"
 )
 
 // NewProjectResource is a helper function to simplify the provider implementation.
@@ -56,6 +65,7 @@ type projectResourceModel struct {
 	Template     types.Bool   `tfsdk:"template"`
 	FromEmail    types.String `tfsdk:"from_email"`
 	ReplyToEmail types.String `tfsdk:"reply_to_email"`
+	Helpdesk     types.Bool   `tfsdk:"helpdesk"`
 }
 
 func (r *projectResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -133,6 +143,20 @@ func (r *projectResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
+			projectAttrHelpdesk: schema.BoolAttribute{
+				Optional: true,
+				Computed: true,
+				Default:  booldefault.StaticBool(false),
+				Description: "Whether the project is a helpdesk project, with reporters, channels and customer groups " +
+					"(see `youtrack_helpdesk_customer_group`). A helpdesk project is created from YouTrack's helpdesk template, " +
+					"which attaches Priority, Type and State with bundles of the project's own and Assignee; attach your own " +
+					"bundles with `youtrack_project_custom_field` to change their values. YouTrack only sets this when the " +
+					"project is created, so changing it on an existing project fails the plan instead of recreating the " +
+					"project and deleting its issues. Defaults to `false`.",
+				PlanModifiers: []planmodifier.Bool{
+					helpers.FixedAfterCreateBool(errProjectHelpdeskFixed, errProjectHelpdeskFixedMsg),
+				},
+			},
 		},
 	}
 }
@@ -159,12 +183,16 @@ func (r *projectResource) Create(ctx context.Context, req resource.CreateRequest
 	}
 
 	payload := plan.toCreatePayload(leader.Id)
-	created, err := r.client.CreateProject(ctx, payload)
+	created, err := r.client.CreateProjectFromTemplate(ctx, plan.creationTemplate(), payload)
 	if err != nil {
 		resp.Diagnostics.AddError(
 			errCreatingProject,
 			fmt.Sprintf("Could not create project: %v", err),
 		)
+		return
+	}
+
+	if !r.checkHelpdeskCreated(ctx, plan.Helpdesk.ValueBool(), created, &resp.Diagnostics) {
 		return
 	}
 
@@ -309,10 +337,39 @@ func (m *projectResourceModel) fromAPIModel(p *youtrack.Project) {
 	m.Template = types.BoolValue(p.Template)
 	m.FromEmail = helpers.StringOrNull(p.FromEmail)
 	m.ReplyToEmail = helpers.StringOrNull(p.ReplyToEmail)
+	m.Helpdesk = types.BoolValue(p.IsHelpdesk())
 
 	if p.Leader != nil {
 		m.LeaderLogin = types.StringValue(p.Leader.Login)
 	} else {
 		m.LeaderLogin = types.StringNull()
 	}
+}
+
+// creationTemplate is the YouTrack template the project is created from: the
+// helpdesk one for a helpdesk project, the default one otherwise.
+func (m *projectResourceModel) creationTemplate() string {
+	if m.Helpdesk.ValueBool() {
+		return youtrack.ProjectTemplateHelpdesk
+	}
+
+	return ""
+}
+
+// checkHelpdeskCreated reports whether the created project is a helpdesk
+// project when one was asked for. A YouTrack that does not know the helpdesk
+// template would leave a standard project that the next plan could not
+// reconcile; it is deleted again and the create fails instead.
+func (r *projectResource) checkHelpdeskCreated(ctx context.Context, wantHelpdesk bool, created *youtrack.Project, diagnostics *diag.Diagnostics) bool {
+	if !wantHelpdesk || created.IsHelpdesk() {
+		return true
+	}
+
+	detail := errProjectHelpdeskUnsupported
+	if err := r.client.DeleteProject(ctx, created.ID); err != nil {
+		detail += fmt.Sprintf(errProjectCleanupFailFmt, created.ID, err)
+	}
+	diagnostics.AddAttributeError(path.Root(projectAttrHelpdesk), errCreatingProject, detail)
+
+	return false
 }

@@ -4,12 +4,17 @@
 package provider
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	helpers "github.com/elcait/terraform-provider-youtrack/internal/helpers"
 
 	youtrack "github.com/elcait/youtrack-api-client/client"
 
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -125,4 +130,91 @@ func TestProjectModelFromAPIModelNullableFieldsAreNull(t *testing.T) {
 	helpers.AssertFieldEqual(t, "LeaderLogin.IsNull", model.LeaderLogin.IsNull(), true)
 	helpers.AssertFieldEqual(t, "FromEmail.IsNull", model.FromEmail.IsNull(), true)
 	helpers.AssertFieldEqual(t, "ReplyToEmail.IsNull", model.ReplyToEmail.IsNull(), true)
+}
+
+func helpdeskProject(enabled bool) *youtrack.Project {
+	return &youtrack.Project{
+		ID:      testProjectID,
+		Plugins: &youtrack.ProjectPlugins{HelpDeskSettings: &youtrack.ProjectHelpDeskSettings{Enabled: enabled}},
+	}
+}
+
+func TestProjectHelpdesk(t *testing.T) {
+	t.Parallel()
+
+	for _, enabled := range []bool{false, true} {
+		model := projectResourceModel{Helpdesk: types.BoolValue(enabled)}
+		wantTemplate := ""
+		if enabled {
+			wantTemplate = youtrack.ProjectTemplateHelpdesk
+		}
+		helpers.AssertFieldEqual(t, "creationTemplate", model.creationTemplate(), wantTemplate)
+
+		var read projectResourceModel
+		read.fromAPIModel(helpdeskProject(enabled))
+		helpers.AssertFieldEqual(t, "Helpdesk", read.Helpdesk.ValueBool(), enabled)
+
+		var data projectDataSourceModel
+		data.fromAPIModel(helpdeskProject(enabled))
+		helpers.AssertFieldEqual(t, "data source Helpdesk", data.Helpdesk.ValueBool(), enabled)
+	}
+
+	// A project read without the helpdesk setting, as from a YouTrack that
+	// does not report it, is a standard project.
+	var read projectResourceModel
+	read.fromAPIModel(&youtrack.Project{ID: testProjectID})
+	helpers.AssertFieldEqual(t, "Helpdesk without plugins", read.Helpdesk.ValueBool(), false)
+}
+
+// TestCheckHelpdeskCreated covers a YouTrack that creates a standard project
+// from the helpdesk template: the project is deleted again.
+func TestCheckHelpdeskCreated(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		want        bool
+		created     bool
+		deleteFails bool
+		wantOK      bool
+		wantDelete  bool
+		wantDetail  string
+	}{
+		{name: "standard project", wantOK: true},
+		{name: "helpdesk project", want: true, created: true, wantOK: true},
+		{name: "helpdesk not supported", want: true, wantDelete: true, wantDetail: "does not support helpdesk"},
+		{name: "cleanup fails", want: true, deleteFails: true, wantDelete: true, wantDetail: "removed by hand"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			deleted := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodDelete || !strings.HasSuffix(r.URL.Path, "/"+testProjectID) {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				deleted = true
+				if tc.deleteFails {
+					w.WriteHeader(http.StatusForbidden)
+				}
+			}))
+			defer server.Close()
+
+			client, err := youtrack.NewClient(server.URL, "token")
+			if err != nil {
+				t.Fatalf("new client: %v", err)
+			}
+
+			var diagnostics diag.Diagnostics
+			ok := (&projectResource{client: client}).checkHelpdeskCreated(context.Background(), tc.want, helpdeskProject(tc.created), &diagnostics)
+
+			helpers.AssertFieldEqual(t, "ok", ok, tc.wantOK)
+			helpers.AssertFieldEqual(t, "deleted", deleted, tc.wantDelete)
+			if tc.wantDetail != "" && !strings.Contains(diagnostics.Errors()[0].Detail(), tc.wantDetail) {
+				t.Fatalf("diagnostic detail %q does not mention %q", diagnostics.Errors()[0].Detail(), tc.wantDetail)
+			}
+		})
+	}
 }
