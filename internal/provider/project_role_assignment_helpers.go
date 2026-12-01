@@ -30,6 +30,7 @@ const (
 	errProjectRoleAssignmentIDRequired = "Project role assignment ID is required to read the project role assignment"
 	errProjectRoleAssignmentImmutable  = "Every attribute of a project role assignment forces a replacement, so an in-place update is never expected."
 	errInvalidHolderTypeFmt            = "holder_type must be '%s' or '%s', got '%s'."
+	errDeletingUnexpectedScopeFmt      = "Could not delete role assignment '%s', created with an unexpected scope. Delete it in YouTrack: %v"
 )
 
 // buildAPIProjectRoleAssignment creates a youtrack.AssignedRole scoped to the project from the model data.
@@ -65,10 +66,31 @@ func mapAPIToProjectModel(apiAssignment *youtrack.AssignedRole, model *projectRo
 	model.RoleName = types.StringValue(apiAssignment.Role.Name)
 	model.HolderId = types.StringValue(apiAssignment.Holder.Id)
 	model.HolderName = types.StringValue(apiAssignment.Holder.Name)
-	model.HolderType = types.StringValue(normalizeHolderType(apiAssignment.Holder.Type))
-	model.HolderLogin = resolveProjectHolderLogin(model.HolderLogin, apiAssignment.Holder)
+	holderType := resolveProjectHolderType(model.HolderType, apiAssignment.Holder)
+	model.HolderType = types.StringValue(holderType)
+	model.HolderLogin = resolveProjectHolderLogin(model.HolderLogin, apiAssignment.Holder, holderType)
 	if apiAssignment.Scope.Project != nil {
 		model.ProjectId = types.StringValue(apiAssignment.Scope.Project.ID)
+	}
+}
+
+// resolveProjectHolderType returns the holder_type to store for an API holder. Only a $type that names a
+// group or a user decides it. Any other $type, such as an empty one, keeps the current value, because
+// holder_type forces a replacement and a wrong guess would replace the assignment on every plan. With no
+// current value, as after an import, a holder with a login is a user and one without is a group.
+func resolveProjectHolderType(current types.String, holder youtrack.Holder) string {
+	apiType := strings.ToLower(holder.Type)
+	switch {
+	case strings.Contains(apiType, "group"):
+		return holderTypeGroup
+	case strings.Contains(apiType, "user"):
+		return holderTypeUser
+	case !current.IsNull() && !current.IsUnknown() && current.ValueString() != "":
+		return current.ValueString()
+	case holder.Login != "":
+		return holderTypeUser
+	default:
+		return holderTypeGroup
 	}
 }
 
@@ -76,9 +98,9 @@ func mapAPIToProjectModel(apiAssignment *youtrack.AssignedRole, model *projectRo
 // its name stands in for it, which is also what the configuration holds and what an import has to
 // reproduce. The current value is kept when it only differs in case, because YouTrack matches logins and
 // group names case-insensitively and holder_login forces a replacement when it changes.
-func resolveProjectHolderLogin(current types.String, holder youtrack.Holder) types.String {
+func resolveProjectHolderLogin(current types.String, holder youtrack.Holder, holderType string) types.String {
 	login := holder.Login
-	if login == "" && normalizeHolderType(holder.Type) == holderTypeGroup {
+	if login == "" && holderType == holderTypeGroup {
 		login = holder.Name
 	}
 
@@ -106,6 +128,23 @@ func checkProjectScope(apiAssignment *youtrack.AssignedRole, diagnostics *diag.D
 		errInvalidScopeType,
 		fmt.Sprintf(errExpectedProjectScopeFmt, projectScopeType, apiAssignment.Scope.Type),
 	)
+	return false
+}
+
+// checkCreatedProjectScope checks the scope of an assignment Create has just made. When it is not a project
+// scope, the assignment is deleted again: Create then saves no state, and an assignment left in YouTrack
+// would keep the role and be created a second time by the next apply.
+func (r *projectRoleAssignmentResource) checkCreatedProjectScope(ctx context.Context, created *youtrack.AssignedRole, diagnostics *diag.Diagnostics) bool {
+	if checkProjectScope(created, diagnostics) {
+		return true
+	}
+
+	if err := r.client.DeleteAssignedRole(ctx, created.Id); err != nil {
+		diagnostics.AddError(
+			errCreatingProjectRoleAssignment,
+			fmt.Sprintf(errDeletingUnexpectedScopeFmt, created.Id, err),
+		)
+	}
 	return false
 }
 

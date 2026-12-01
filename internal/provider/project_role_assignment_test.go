@@ -4,6 +4,10 @@
 package provider
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	helpers "github.com/elcait/terraform-provider-youtrack/internal/helpers"
@@ -203,6 +207,93 @@ func TestValidateHolderType(t *testing.T) {
 			validateHolderType(tt.holderType, &diagnostics)
 
 			helpers.AssertFieldEqual(t, "HasError", diagnostics.HasError(), tt.wantError)
+		})
+	}
+}
+
+func TestResolveProjectHolderType(t *testing.T) {
+	tests := []struct {
+		name    string
+		holder  youtrack.Holder
+		current types.String
+		want    string
+	}{
+		{"user type", youtrack.Holder{Type: "User"}, types.StringValue(holderTypeGroup), holderTypeUser},
+		{"group type", youtrack.Holder{Type: "UserGroup"}, types.StringValue(holderTypeUser), holderTypeGroup},
+		{"empty type keeps the configured user", youtrack.Holder{Name: "John"}, types.StringValue(holderTypeUser), holderTypeUser},
+		{"unknown type keeps the configured user", youtrack.Holder{Type: "Me"}, types.StringValue(holderTypeUser), holderTypeUser},
+		{"empty type keeps the configured group", youtrack.Holder{Name: testGroupName}, types.StringValue(holderTypeGroup), holderTypeGroup},
+		{"empty type without a current value and a login is a user", youtrack.Holder{Login: testHolderLogin}, types.StringNull(), holderTypeUser},
+		{"empty type without a current value or a login is a group", youtrack.Holder{Name: testGroupName}, types.StringNull(), holderTypeGroup},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			helpers.AssertFieldEqual(t, "holder_type", resolveProjectHolderType(tt.current, tt.holder), tt.want)
+		})
+	}
+}
+
+func TestMapAPIToProjectModelKeepsHolderTypeForUnknownType(t *testing.T) {
+	api := projectScopedAssignment(youtrack.Holder{Id: testHolderId, Name: "John Doe", Type: "Me"})
+	model := projectRoleAssignmentResourceModel{
+		HolderLogin: types.StringValue(testHolderLogin),
+		HolderType:  types.StringValue(holderTypeUser),
+	}
+
+	mapAPIToProjectModel(api, &model)
+
+	helpers.AssertFieldEqual(t, "holder_type", model.HolderType.ValueString(), holderTypeUser)
+	helpers.AssertFieldEqual(t, "holder_login", model.HolderLogin.ValueString(), testHolderLogin)
+}
+
+func TestCheckCreatedProjectScope(t *testing.T) {
+	tests := []struct {
+		name        string
+		scopeType   string
+		deleteCode  int
+		wantOK      bool
+		wantDeletes int
+		wantErrors  int
+	}{
+		{name: "project scope is kept", scopeType: projectScopeType, wantOK: true},
+		{name: "other scope is deleted again", scopeType: "GlobalScope", deleteCode: http.StatusOK, wantDeletes: 1, wantErrors: 1},
+		{name: "failed delete is reported", scopeType: "GlobalScope", deleteCode: http.StatusInternalServerError, wantDeletes: 1, wantErrors: 2},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			deletes := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodDelete || !strings.HasSuffix(r.URL.Path, "/"+testProjectRoleAssignmentId) {
+					t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				deletes++
+				w.WriteHeader(tt.deleteCode)
+			}))
+			t.Cleanup(server.Close)
+
+			client, err := youtrack.NewClient(server.URL, "token")
+			if err != nil {
+				t.Fatalf("new client: %v", err)
+			}
+			r := &projectRoleAssignmentResource{client: client}
+
+			created := projectScopedAssignment(youtrack.Holder{Id: testHolderId})
+			created.Scope.Type = tt.scopeType
+			var diags diag.Diagnostics
+
+			ok := r.checkCreatedProjectScope(context.Background(), created, &diags)
+
+			if ok != tt.wantOK {
+				t.Errorf("ok = %v, want %v", ok, tt.wantOK)
+			}
+			if deletes != tt.wantDeletes {
+				t.Errorf("deletes = %d, want %d", deletes, tt.wantDeletes)
+			}
+			if diags.ErrorsCount() != tt.wantErrors {
+				t.Errorf("errors = %d, want %d: %v", diags.ErrorsCount(), tt.wantErrors, diags)
+			}
 		})
 	}
 }

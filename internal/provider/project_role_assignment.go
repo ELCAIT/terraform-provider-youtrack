@@ -153,7 +153,7 @@ func (r *projectRoleAssignmentResource) Create(ctx context.Context, req resource
 		return
 	}
 
-	if !checkProjectScope(created, &resp.Diagnostics) {
+	if !r.checkCreatedProjectScope(ctx, created, &resp.Diagnostics) {
 		return
 	}
 
