@@ -74,7 +74,12 @@ func (r *projectCustomFieldResource) Metadata(_ context.Context, req resource.Me
 
 func (r *projectCustomFieldResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "YouTrack project custom field resource. Attaches a global custom field to a project.",
+		Description: "YouTrack project custom field resource. Attaches a global custom field to a project. " +
+			"A field the project already has, as attached by a project template (the Priority, Type and State of a helpdesk " +
+			"project, for instance), is taken over in place. When that moves the field to another bundle, the template's " +
+			"default value is not copied into the new bundle, and the bundle the template created for the project (an enum, " +
+			"state or owned bundle named after the project) is deleted, since YouTrack would otherwise keep it unused even " +
+			"after the project is deleted; a bundle still used elsewhere is left alone.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:    true,
@@ -184,6 +189,14 @@ func (r *projectCustomFieldResource) Create(ctx context.Context, req resource.Cr
 		return
 	}
 
+	// A project template may have attached the field already; YouTrack then
+	// updates that attachment in place.
+	previous, err := r.previousAttachment(ctx, plan.ProjectID.ValueString(), plan.FieldName.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError(errCreatingProjectCustomField, fmt.Sprintf("Could not read the fields of the project: %v", err))
+		return
+	}
+
 	payload := plan.toUpsertPayload(field.ID, bundle, defaultValues)
 	created, err := r.client.AddProjectCustomField(ctx, plan.ProjectID.ValueString(), payload)
 	if err != nil {
@@ -193,6 +206,8 @@ func (r *projectCustomFieldResource) Create(ctx context.Context, req resource.Cr
 		)
 		return
 	}
+
+	r.deleteReplacedTemplateBundle(ctx, plan.ProjectID.ValueString(), previous, created, &resp.Diagnostics)
 
 	plan.fromAPIModel(created)
 	helpers.SetStateAndCheckError(ctx, resp, &plan)

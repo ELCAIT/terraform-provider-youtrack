@@ -30,11 +30,13 @@ resource "youtrack_project" "support" {
 }
 
 # The helpdesk template attaches Priority, Type and State with bundles of the
-# project's own. Attach your own bundles to set their values: the template's
-# attachment is taken over, and its default value is not copied into your
-# bundle. Destroying the attachment detaches the field from the project.
+# project's own, named after the project ("Support priorities", "Support
+# states"); bundle names are unique, so give yours other names. Attach your own
+# bundles to set the values: the template's attachment is taken over, its
+# default value is not copied into your bundle, and the template's bundle is
+# deleted. Destroying the attachment detaches the field from the project.
 resource "youtrack_enum_bundle" "support_priorities" {
-  name = "Support priorities"
+  name = "Helpdesk priorities"
   values = [
     { name = "High" },
     { name = "Medium" },
@@ -50,7 +52,7 @@ resource "youtrack_project_custom_field" "support_priority" {
 }
 
 resource "youtrack_state_bundle" "support_states" {
-  name = "Support states"
+  name = "Helpdesk states"
   values = [
     { name = "Waiting for support", is_resolved = false },
     { name = "In progress", is_resolved = false },
@@ -82,7 +84,7 @@ resource "youtrack_project_custom_field" "support_state" {
 - `archived` (Boolean) Whether the project is archived.
 - `description` (String) A description of the project.
 - `from_email` (String) The email address used to send notifications for the project.
-- `helpdesk` (Boolean) Whether the project is a helpdesk project, with reporters, channels and customer groups (see `youtrack_helpdesk_customer_group`). A helpdesk project is created from YouTrack's helpdesk template, which attaches Priority, Type and State with bundles of the project's own and Assignee; attach your own bundles with `youtrack_project_custom_field` to change their values. YouTrack only sets this when the project is created, so changing it on an existing project fails the plan instead of recreating the project and deleting its issues. Defaults to `false`.
+- `helpdesk` (Boolean) Whether the project is a helpdesk project, with reporters, channels and customer groups (see `youtrack_helpdesk_customer_group`). A helpdesk project is created from YouTrack's helpdesk template, which attaches Priority, Type and State with bundles of the project's own, named after the project (`<name> priorities`, `<name> types`, `<name> states`), and Assignee. Bundle names are unique, so give the bundles you manage other names. To change the values, attach your own bundles with `youtrack_project_custom_field`, which deletes the template's bundle it replaces. YouTrack only sets this when the project is created, so changing it on an existing project fails the plan instead of recreating the project and deleting its issues. Defaults to `false`.
 - `reply_to_email` (String) The reply-to email address for project notifications.
 - `template` (Boolean) Whether this project is a template.
 

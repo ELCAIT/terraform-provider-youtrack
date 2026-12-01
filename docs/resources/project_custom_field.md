@@ -3,12 +3,12 @@
 page_title: "youtrack_project_custom_field Resource - youtrack"
 subcategory: ""
 description: |-
-  YouTrack project custom field resource. Attaches a global custom field to a project.
+  YouTrack project custom field resource. Attaches a global custom field to a project. A field the project already has, as attached by a project template (the Priority, Type and State of a helpdesk project, for instance), is taken over in place. When that moves the field to another bundle, the template's default value is not copied into the new bundle, and the bundle the template created for the project (an enum, state or owned bundle named after the project) is deleted, since YouTrack would otherwise keep it unused even after the project is deleted; a bundle still used elsewhere is left alone.
 ---
 
 # youtrack_project_custom_field (Resource)
 
-YouTrack project custom field resource. Attaches a global custom field to a project.
+YouTrack project custom field resource. Attaches a global custom field to a project. A field the project already has, as attached by a project template (the Priority, Type and State of a helpdesk project, for instance), is taken over in place. When that moves the field to another bundle, the template's default value is not copied into the new bundle, and the bundle the template created for the project (an enum, state or owned bundle named after the project) is deleted, since YouTrack would otherwise keep it unused even after the project is deleted; a bundle still used elsewhere is left alone.
 
 ## Example Usage
 

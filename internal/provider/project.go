@@ -149,8 +149,10 @@ func (r *projectResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 				Default:  booldefault.StaticBool(false),
 				Description: "Whether the project is a helpdesk project, with reporters, channels and customer groups " +
 					"(see `youtrack_helpdesk_customer_group`). A helpdesk project is created from YouTrack's helpdesk template, " +
-					"which attaches Priority, Type and State with bundles of the project's own and Assignee; attach your own " +
-					"bundles with `youtrack_project_custom_field` to change their values. YouTrack only sets this when the " +
+					"which attaches Priority, Type and State with bundles of the project's own, named after the project " +
+					"(`<name> priorities`, `<name> types`, `<name> states`), and Assignee. Bundle names are unique, so give the " +
+					"bundles you manage other names. To change the values, attach your own bundles with " +
+					"`youtrack_project_custom_field`, which deletes the template's bundle it replaces. YouTrack only sets this when the " +
 					"project is created, so changing it on an existing project fails the plan instead of recreating the " +
 					"project and deleting its issues. Defaults to `false`.",
 				PlanModifiers: []planmodifier.Bool{

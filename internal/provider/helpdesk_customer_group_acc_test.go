@@ -4,13 +4,18 @@
 package provider
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"testing"
 	"time"
 
+	youtrack "github.com/elcait/youtrack-api-client/client"
+
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
 const (
@@ -163,10 +168,11 @@ resource "youtrack_helpdesk_customer_group" "standard" {
 }
 
 // TestAccProjectHelpdesk creates a helpdesk project, imports it, refuses to
-// change its kind, and replaces the Priority bundle the helpdesk template
-// and State bundles the helpdesk template attached with ones Terraform manages,
-// the way a helpdesk project gets its own field values. The template's default
-// values (Normal, New) must not leak into the Terraform bundles.
+// change its kind, and replaces the Priority and State bundles the helpdesk
+// template attached with ones Terraform manages, the way a helpdesk project
+// gets its own field values. The template's default values (Normal, New) must
+// not leak into the Terraform bundles, and the template's own bundles, left
+// unused, are deleted.
 func TestAccProjectHelpdesk(t *testing.T) {
 	skipUnlessAcc(t)
 
@@ -233,6 +239,7 @@ resource "youtrack_project_custom_field" "state" {
 					resource.TestCheckResourceAttr("youtrack_project_custom_field.state", "default_value_names.#", "1"),
 					resource.TestCheckResourceAttr("youtrack_state_bundle.states", "values.#", "3"),
 					resource.TestCheckResourceAttr(accHelpdeskProjectResource, projectAttrHelpdesk, "true"),
+					testAccCheckTemplateBundlesDeleted(fmt.Sprintf("TF Acc Helpdesk %d", suffix)),
 				),
 			},
 			{
@@ -241,4 +248,25 @@ resource "youtrack_project_custom_field" "state" {
 			},
 		},
 	})
+}
+
+// testAccCheckTemplateBundlesDeleted checks that the Priority and State bundles
+// the helpdesk template created for the project named projectName are gone.
+func testAccCheckTemplateBundlesDeleted(projectName string) resource.TestCheckFunc {
+	return func(_ *terraform.State) error {
+		client, err := youtrack.NewClient(os.Getenv(envAccURL), os.Getenv(envAccToken))
+		if err != nil {
+			return err
+		}
+
+		ctx := context.Background()
+		if _, err := client.GetEnumBundleByName(ctx, projectName+" priorities"); !youtrack.IsEnumBundleNotFoundError(err) {
+			return fmt.Errorf("template bundle %q: want it deleted, got error %v", projectName+" priorities", err)
+		}
+		if _, err := client.GetStateBundleByName(ctx, projectName+" states"); !youtrack.IsStateBundleNotFoundError(err) {
+			return fmt.Errorf("template bundle %q: want it deleted, got error %v", projectName+" states", err)
+		}
+
+		return nil
+	}
 }
