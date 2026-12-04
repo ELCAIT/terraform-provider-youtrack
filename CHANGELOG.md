@@ -1,3 +1,15 @@
+## 1.8.0
+FEATURES:
+- Add `adopt_existing` to `youtrack_issue_link_type` (default `false`). When `true`, creating the resource takes over the link type with the same `name` if one exists, instead of failing, and creates it otherwise, so one configuration works on an empty YouTrack and on one where the link type already exists, with no `import` block and no ID per environment.
+  - The name is matched exactly, including case. An existing link type is updated to the configuration (outward and inward name, `directed`, `aggregation`, and the localized names when set) if they differ, so the configuration must match the existing values exactly if they must not change.
+  - Destroying a resource with `adopt_existing = true` only removes it from the state and leaves the link type in YouTrack, because issues may be linked with it. This also applies to a link type that the resource created itself.
+  - The plan shows a create whether the link type exists or not. When it exists, the plan adds a warning that names the link type and lists the values that apply will change, so the take-over is visible before apply. The warning does not change or fail the plan.
+  - Needs `youtrack-api-client` v1.18.0.
+- `youtrack_issue_link_type` can be imported by name as well as by ID. The attribute `adopt_existing` is `false` after an import, so a configuration that sets it to `true` shows that one change on the next plan; it is harmless, since the attribute only matters on create and destroy.
+
+IMPROVEMENTS:
+- Upgrade `youtrack-api-client` to v1.18.0.
+
 ## 1.7.0
 FEATURES:
 - Add `helpdesk` to `youtrack_project` (and to the `youtrack_project` data source): `helpdesk = true` creates the project from YouTrack's helpdesk template, with reporters, channels and customer groups. YouTrack only makes a project a helpdesk project when it is created, so changing `helpdesk` on an existing project fails the plan rather than recreating the project and deleting its issues; to recreate it deliberately, destroy it first. On a YouTrack without helpdesk projects, the create fails and the standard project YouTrack made is deleted again.
