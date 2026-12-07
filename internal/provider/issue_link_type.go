@@ -19,12 +19,14 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
 var (
 	_ resource.Resource                = &issueLinkTypeResource{}
 	_ resource.ResourceWithConfigure   = &issueLinkTypeResource{}
 	_ resource.ResourceWithImportState = &issueLinkTypeResource{}
+	_ resource.ResourceWithModifyPlan  = &issueLinkTypeResource{}
 )
 
 const (
@@ -35,6 +37,9 @@ const (
 	errMissingIssueLinkTypeID = "Missing issue link type ID"
 
 	errIssueLinkTypeIDRequired = "Issue link type ID is required"
+	errImportingIssueLinkType  = "Error importing issue link type"
+
+	warnAdoptingIssueLinkType = "Existing issue link type will be adopted"
 )
 
 func NewIssueLinkTypeResource() resource.Resource {
@@ -56,6 +61,7 @@ type issueLinkTypeResourceModel struct {
 	LocalizedName           types.String `tfsdk:"localized_name"`
 	LocalizedSourceToTarget types.String `tfsdk:"localized_source_to_target"`
 	LocalizedTargetToSource types.String `tfsdk:"localized_target_to_source"`
+	AdoptExisting           types.Bool   `tfsdk:"adopt_existing"`
 }
 
 func (r *issueLinkTypeResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -64,7 +70,7 @@ func (r *issueLinkTypeResource) Metadata(_ context.Context, req resource.Metadat
 
 func (r *issueLinkTypeResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "YouTrack issue link type resource. This resource manages issue link types.",
+		Description: issueLinkTypeDescription,
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:    true,
@@ -98,6 +104,12 @@ func (r *issueLinkTypeResource) Schema(_ context.Context, _ resource.SchemaReque
 				Default:       booldefault.StaticBool(false),
 				Description:   "Whether the issue link type represents an aggregation relation.",
 				PlanModifiers: preserveBoolPlanModifiers,
+			},
+			"adopt_existing": schema.BoolAttribute{
+				Optional:    true,
+				Computed:    true,
+				Default:     booldefault.StaticBool(false),
+				Description: adoptExistingDescription,
 			},
 			"read_only": schema.BoolAttribute{
 				Computed:    true,
@@ -140,6 +152,27 @@ func (r *issueLinkTypeResource) Configure(_ context.Context, req resource.Config
 	}
 }
 
+// ModifyPlan warns when creating this resource will take over an existing link
+// type: Terraform shows a create either way, so without it the plan hides that
+// the link type exists and will be updated to the configuration. It only adds
+// a warning, never changes the plan and never fails it, so a lookup that does
+// not work at plan time leaves the plan as it was.
+func (r *issueLinkTypeResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if r.client == nil || req.Plan.Raw.IsNull() || !req.State.Raw.IsNull() {
+		return // provider not configured yet, destroy, or not a create
+	}
+
+	var plan issueLinkTypeResourceModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	if resp.Diagnostics.HasError() || !helpers.BoolFromOptional(plan.AdoptExisting) {
+		return
+	}
+
+	if detail, found := r.adoptionNotice(ctx, plan); found {
+		resp.Diagnostics.AddAttributeWarning(path.Root("adopt_existing"), warnAdoptingIssueLinkType, detail)
+	}
+}
+
 func (r *issueLinkTypeResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan issueLinkTypeResourceModel
 	if !helpers.GetPlanAndCheckError(ctx, req, resp, &plan) {
@@ -147,7 +180,13 @@ func (r *issueLinkTypeResource) Create(ctx context.Context, req resource.CreateR
 	}
 
 	apiModel := plan.toAPIModel()
-	created, err := r.client.CreateIssueLinkType(ctx, apiModel)
+	var created *youtrack.IssueLinkType
+	var err error
+	if helpers.BoolFromOptional(plan.AdoptExisting) {
+		created, err = r.adoptOrCreate(ctx, apiModel)
+	} else {
+		created, err = r.client.CreateIssueLinkType(ctx, apiModel)
+	}
 	if err != nil {
 		resp.Diagnostics.AddError(
 			errCreatingIssueLinkType,
@@ -184,6 +223,10 @@ func (r *issueLinkTypeResource) Read(ctx context.Context, req resource.ReadReque
 	}
 
 	state.fromAPIModel(apiModel)
+	if state.AdoptExisting.IsNull() || state.AdoptExisting.IsUnknown() {
+		// State written before the attribute existed, or by an import.
+		state.AdoptExisting = types.BoolValue(false)
+	}
 	helpers.SetStateAndCheckError(ctx, resp, &state)
 }
 
@@ -198,7 +241,16 @@ func (r *issueLinkTypeResource) Update(ctx context.Context, req resource.UpdateR
 	}
 
 	apiModel := plan.toAPIModel()
-	updated, err := r.client.UpdateIssueLinkType(ctx, plan.ID.ValueString(), apiModel)
+	if r.onlyAdoptExistingChanged(ctx, req, apiModel, &resp.Diagnostics) {
+		// adopt_existing only matters on create and destroy: nothing to write to YouTrack.
+		helpers.SetStateAndCheckError(ctx, resp, &plan)
+		return
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	updated, err := r.client.ReplaceIssueLinkType(ctx, plan.ID.ValueString(), apiModel)
 	if err != nil {
 		resp.Diagnostics.AddError(
 			errUpdatingIssueLinkType,
@@ -221,6 +273,11 @@ func (r *issueLinkTypeResource) Delete(ctx context.Context, req resource.DeleteR
 		return
 	}
 
+	if helpers.BoolFromOptional(state.AdoptExisting) {
+		tflog.Info(ctx, "Leaving the issue link type in YouTrack because adopt_existing is true", map[string]any{"id": state.ID.ValueString()})
+		return
+	}
+
 	err := r.client.DeleteIssueLinkType(ctx, state.ID.ValueString())
 	if err != nil && !youtrack.IsNotFoundError(err) {
 		resp.Diagnostics.AddError(
@@ -232,7 +289,14 @@ func (r *issueLinkTypeResource) Delete(ctx context.Context, req resource.DeleteR
 }
 
 func (r *issueLinkTypeResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+	id, err := r.resolveImportID(ctx, req.ID)
+	if err != nil {
+		resp.Diagnostics.AddError(errImportingIssueLinkType, err.Error())
+		return
+	}
+
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), id)...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("adopt_existing"), false)...)
 }
 
 func (m *issueLinkTypeResourceModel) toAPIModel() youtrack.IssueLinkType {
