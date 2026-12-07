@@ -21,16 +21,16 @@ const (
 	accNewInwardFmt  = "new in %d"
 )
 
-func testAccIssueLinkTypeConfig(name, sourceToTarget, targetToSource string, directed bool) string {
+func testAccIssueLinkTypeConfig(name, sourceToTarget, targetToSource string, directed, aggregation bool) string {
 	return providerBlock() + fmt.Sprintf(`
 resource "youtrack_issue_link_type" "test" {
   name             = %q
   source_to_target = %q
   target_to_source = %q
   directed         = %t
-  aggregation      = false
+  aggregation      = %t
 }
-`, name, sourceToTarget, targetToSource, directed)
+`, name, sourceToTarget, targetToSource, directed, aggregation)
 }
 
 func TestAccIssueLinkType(t *testing.T) {
@@ -48,7 +48,7 @@ func TestAccIssueLinkType(t *testing.T) {
 		ProtoV6ProviderFactories: testProviderFactories(),
 		Steps: []resource.TestStep{
 			{
-				Config: testAccIssueLinkTypeConfig(name, sourceToTarget, targetToSource, false),
+				Config: testAccIssueLinkTypeConfig(name, sourceToTarget, targetToSource, false, false),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(accIssueLinkTypeResource, "name", name),
 					resource.TestCheckResourceAttr(accIssueLinkTypeResource, "source_to_target", sourceToTarget),
@@ -57,18 +57,22 @@ func TestAccIssueLinkType(t *testing.T) {
 				),
 			},
 			{
-				Config: testAccIssueLinkTypeConfig(nameUpdated, sourceToTargetUpdated, targetToSourceUpdated, true),
+				Config: testAccIssueLinkTypeConfig(nameUpdated, sourceToTargetUpdated, targetToSourceUpdated, true, true),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr(accIssueLinkTypeResource, "name", nameUpdated),
 					resource.TestCheckResourceAttr(accIssueLinkTypeResource, "source_to_target", sourceToTargetUpdated),
 					resource.TestCheckResourceAttr(accIssueLinkTypeResource, "target_to_source", targetToSourceUpdated),
 					resource.TestCheckResourceAttr(accIssueLinkTypeResource, "directed", "true"),
+					resource.TestCheckResourceAttr(accIssueLinkTypeResource, "aggregation", "true"),
 				),
 			},
 			{
-				// An update must turn directed off again, not leave YouTrack's true.
-				Config: testAccIssueLinkTypeConfig(nameUpdated, sourceToTargetUpdated, targetToSourceUpdated, false),
-				Check:  resource.TestCheckResourceAttr(accIssueLinkTypeResource, "directed", "false"),
+				// An update must turn both flags off again, not leave YouTrack's true.
+				Config: testAccIssueLinkTypeConfig(nameUpdated, sourceToTargetUpdated, targetToSourceUpdated, false, false),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(accIssueLinkTypeResource, "directed", "false"),
+					resource.TestCheckResourceAttr(accIssueLinkTypeResource, "aggregation", "false"),
+				),
 			},
 			{
 				ResourceName:      accIssueLinkTypeResource,
@@ -281,7 +285,7 @@ func TestAccIssueLinkTypeImportByName(t *testing.T) {
 		ProtoV6ProviderFactories: testProviderFactories(),
 		Steps: []resource.TestStep{
 			{
-				Config: testAccIssueLinkTypeConfig(name, out, in, false),
+				Config: testAccIssueLinkTypeConfig(name, out, in, false, false),
 			},
 			{
 				ResourceName:      accIssueLinkTypeResource,
@@ -356,7 +360,7 @@ func TestAccIssueLinkTypeEnableAdoptExistingOnManagedType(t *testing.T) {
 		ProtoV6ProviderFactories: testProviderFactories(),
 		Steps: []resource.TestStep{
 			{
-				Config: testAccIssueLinkTypeConfig(name, out, in, false),
+				Config: testAccIssueLinkTypeConfig(name, out, in, false, false),
 				Check: func(s *terraform.State) error {
 					id = s.RootModule().Resources[accIssueLinkTypeResource].Primary.ID
 					return nil
