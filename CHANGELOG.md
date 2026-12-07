@@ -7,6 +7,12 @@ FEATURES:
   - Needs `youtrack-api-client` v1.18.0.
 - `youtrack_issue_link_type` can be imported by name as well as by ID. The attribute `adopt_existing` is `false` after an import, so a configuration that sets it to `true` shows that one change on the next plan; it is harmless, since the attribute only matters on create and destroy.
 
+BUG FIXES:
+- `youtrack_issue_link_type` turns `directed` and `aggregation` off when the configuration sets them to `false`, and,
+  on adoption, also when it leaves them out. The update used to leave a `false` flag out of the request, so YouTrack kept `true` and the apply
+  failed with an inconsistent result. Updates and adoption now use `ReplaceIssueLinkType` of `youtrack-api-client`
+  v1.18.0, which always sends both flags.
+
 IMPROVEMENTS:
 - Upgrade `youtrack-api-client` to v1.18.0.
 

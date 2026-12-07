@@ -250,7 +250,7 @@ func (r *issueLinkTypeResource) Update(ctx context.Context, req resource.UpdateR
 		return
 	}
 
-	updated, err := r.client.UpdateIssueLinkType(ctx, plan.ID.ValueString(), apiModel)
+	updated, err := r.client.ReplaceIssueLinkType(ctx, plan.ID.ValueString(), apiModel)
 	if err != nil {
 		resp.Diagnostics.AddError(
 			errUpdatingIssueLinkType,

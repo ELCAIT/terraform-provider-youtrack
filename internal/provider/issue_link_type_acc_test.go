@@ -66,6 +66,11 @@ func TestAccIssueLinkType(t *testing.T) {
 				),
 			},
 			{
+				// An update must turn directed off again, not leave YouTrack's true.
+				Config: testAccIssueLinkTypeConfig(nameUpdated, sourceToTargetUpdated, targetToSourceUpdated, false),
+				Check:  resource.TestCheckResourceAttr(accIssueLinkTypeResource, "directed", "false"),
+			},
+			{
 				ResourceName:      accIssueLinkTypeResource,
 				ImportState:       true,
 				ImportStateVerify: true,

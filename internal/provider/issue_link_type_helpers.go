@@ -57,7 +57,7 @@ func (r *issueLinkTypeResource) adoptOrCreate(ctx context.Context, desired youtr
 		return nil, fmt.Errorf(errReadOnlyIssueLinkTypeFmt, desired.Name)
 	}
 
-	updated, err := r.client.UpdateIssueLinkType(ctx, existing.ID, desired)
+	updated, err := r.client.ReplaceIssueLinkType(ctx, existing.ID, desired)
 	if err != nil {
 		return nil, fmt.Errorf("could not update adopted issue link type %q: %w", desired.Name, err)
 	}

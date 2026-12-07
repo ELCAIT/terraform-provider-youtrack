@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,6 +80,9 @@ type linkTypeServer struct {
 	types      []youtrack.IssueLinkType
 	creates    int
 	updates    int
+	// lastUpdate is the raw body of the last update, so a test can tell a
+	// flag sent as false from one left out.
+	lastUpdate map[string]any
 }
 
 func (s *linkTypeServer) handler(t *testing.T) http.HandlerFunc {
@@ -114,8 +118,10 @@ func (s *linkTypeServer) handler(t *testing.T) http.HandlerFunc {
 			_ = json.NewEncoder(w).Encode(body)
 		case r.Method == http.MethodPost:
 			s.updates++
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &s.lastUpdate)
 			var body youtrack.IssueLinkType
-			_ = json.NewDecoder(r.Body).Decode(&body)
+			_ = json.Unmarshal(raw, &body)
 			body.ID = strings.TrimPrefix(r.URL.Path, "/api/issueLinkTypes/")
 			_ = json.NewEncoder(w).Encode(body)
 		default:
@@ -178,6 +184,31 @@ func TestIssueLinkTypeAdoptOrCreate(t *testing.T) {
 				helpers.AssertFieldEqual(t, "Directed", got.Directed, true)
 			}
 		})
+	}
+}
+
+// TestIssueLinkTypeAdoptTurnsFlagsOff checks that adopting a directed link
+// type with a configuration that wants it undirected sends directed: false,
+// rather than leaving the flag out, which YouTrack would ignore.
+func TestIssueLinkTypeAdoptTurnsFlagsOff(t *testing.T) {
+	t.Parallel()
+
+	existing := youtrack.IssueLinkType{ID: testAdoptLinkTypeID, Name: testAdoptLinkTypeName, SourceToTarget: testAdoptOutward, TargetToSource: testAdoptInward, Directed: true, Aggregation: true}
+	s := &linkTypeServer{types: []youtrack.IssueLinkType{existing}}
+	r := newLinkTypeTestResource(t, s)
+
+	desired := testAdoptDesired()
+	desired.Directed = false
+	if _, err := r.adoptOrCreate(context.Background(), desired); err != nil {
+		t.Fatalf("adoptOrCreate: %v", err)
+	}
+
+	helpers.AssertFieldEqual(t, "updates", s.updates, 1)
+	for _, key := range []string{"directed", "aggregation"} {
+		value, ok := s.lastUpdate[key]
+		if !ok || value != false {
+			t.Errorf("update body %v: %s = %v (present: %t), want false", s.lastUpdate, key, value, ok)
+		}
 	}
 }
 
