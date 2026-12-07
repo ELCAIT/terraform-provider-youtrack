@@ -11,7 +11,10 @@ import (
 
 	helpers "github.com/elcait/terraform-provider-youtrack/internal/helpers"
 
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	youtrack "github.com/elcait/youtrack-api-client/client"
 )
@@ -80,6 +83,7 @@ type linkTypeServer struct {
 	types      []youtrack.IssueLinkType
 	creates    int
 	updates    int
+	deletes    int
 	// lastUpdate is the raw body of the last update, so a test can tell a
 	// flag sent as false from one left out.
 	lastUpdate map[string]any
@@ -124,6 +128,9 @@ func (s *linkTypeServer) handler(t *testing.T) http.HandlerFunc {
 			_ = json.Unmarshal(raw, &body)
 			body.ID = strings.TrimPrefix(r.URL.Path, "/api/issueLinkTypes/")
 			_ = json.NewEncoder(w).Encode(body)
+		case r.Method == http.MethodDelete:
+			s.deletes++
+			w.WriteHeader(http.StatusOK)
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusInternalServerError)
@@ -351,4 +358,171 @@ func TestIssueLinkTypeAdoptionNotice(t *testing.T) {
 			helpers.AssertFieldEqual(t, "updates", tt.server.updates, 0)
 		})
 	}
+}
+
+func testLinkTypeModel(adopt bool, mutate func(*issueLinkTypeResourceModel)) issueLinkTypeResourceModel {
+	m := issueLinkTypeResourceModel{
+		ID:                      types.StringValue(testAdoptLinkTypeID),
+		Name:                    types.StringValue(testAdoptLinkTypeName),
+		SourceToTarget:          types.StringValue(testAdoptOutward),
+		TargetToSource:          types.StringValue(testAdoptInward),
+		Directed:                types.BoolValue(true),
+		Aggregation:             types.BoolValue(false),
+		ReadOnly:                types.BoolValue(false),
+		LocalizedName:           types.StringNull(),
+		LocalizedSourceToTarget: types.StringNull(),
+		LocalizedTargetToSource: types.StringNull(),
+		AdoptExisting:           types.BoolValue(adopt),
+	}
+	if mutate != nil {
+		mutate(&m)
+	}
+
+	return m
+}
+
+func testLinkTypeSchema(t *testing.T, r *issueLinkTypeResource) resource.SchemaResponse {
+	t.Helper()
+
+	var resp resource.SchemaResponse
+	r.Schema(context.Background(), resource.SchemaRequest{}, &resp)
+
+	return resp
+}
+
+func testLinkTypeState(t *testing.T, r *issueLinkTypeResource, m issueLinkTypeResourceModel) tfsdk.State {
+	t.Helper()
+
+	schemaResp := testLinkTypeSchema(t, r)
+	state := tfsdk.State{Schema: schemaResp.Schema}
+	if diags := state.Set(context.Background(), &m); diags.HasError() {
+		t.Fatalf("set state: %v", diags)
+	}
+
+	return state
+}
+
+func testLinkTypePlan(t *testing.T, r *issueLinkTypeResource, m issueLinkTypeResourceModel) tfsdk.Plan {
+	t.Helper()
+
+	schemaResp := testLinkTypeSchema(t, r)
+	state := testLinkTypeState(t, r, m)
+
+	return tfsdk.Plan{Schema: schemaResp.Schema, Raw: state.Raw}
+}
+
+func TestIssueLinkTypeDelete(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		adopt       bool
+		wantDeletes int
+	}{
+		{name: "leaves an adopted link type in YouTrack", adopt: true, wantDeletes: 0},
+		{name: "deletes a managed link type", adopt: false, wantDeletes: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := &linkTypeServer{}
+			r := newLinkTypeTestResource(t, s)
+
+			resp := resource.DeleteResponse{}
+			r.Delete(context.Background(), resource.DeleteRequest{State: testLinkTypeState(t, r, testLinkTypeModel(tt.adopt, nil))}, &resp)
+
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("delete: %v", resp.Diagnostics)
+			}
+			helpers.AssertFieldEqual(t, "deletes", s.deletes, tt.wantDeletes)
+		})
+	}
+}
+
+func TestIssueLinkTypeUpdateWrites(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		plan        issueLinkTypeResourceModel
+		state       issueLinkTypeResourceModel
+		wantUpdates int
+	}{
+		{
+			name:  "skips the write when only adopt_existing changed",
+			state: testLinkTypeModel(false, nil),
+			plan:  testLinkTypeModel(true, nil),
+		},
+		{
+			name:        "writes when a stored field changed",
+			state:       testLinkTypeModel(false, nil),
+			plan:        testLinkTypeModel(true, func(m *issueLinkTypeResourceModel) { m.Directed = types.BoolValue(false) }),
+			wantUpdates: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := &linkTypeServer{}
+			r := newLinkTypeTestResource(t, s)
+
+			schemaResp := testLinkTypeSchema(t, r)
+			resp := resource.UpdateResponse{State: tfsdk.State{Schema: schemaResp.Schema}}
+			r.Update(context.Background(), resource.UpdateRequest{
+				Plan:  testLinkTypePlan(t, r, tt.plan),
+				State: testLinkTypeState(t, r, tt.state),
+			}, &resp)
+
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("update: %v", resp.Diagnostics)
+			}
+			helpers.AssertFieldEqual(t, "updates", s.updates, tt.wantUpdates)
+		})
+	}
+}
+
+func TestIssueLinkTypeModifyPlanWarnsOnlyWhenAdopting(t *testing.T) {
+	t.Parallel()
+
+	existing := youtrack.IssueLinkType{ID: testAdoptLinkTypeID, Name: testAdoptLinkTypeName, SourceToTarget: testOtherLabel, TargetToSource: testAdoptInward}
+
+	tests := []struct {
+		name         string
+		adopt        bool
+		types        []youtrack.IssueLinkType
+		wantWarnings int
+	}{
+		{name: "warns when adopting an existing type", adopt: true, types: []youtrack.IssueLinkType{existing}, wantWarnings: 1},
+		{name: "no warning when nothing to adopt", adopt: true, wantWarnings: 0},
+		{name: "no warning without adopt_existing", adopt: false, types: []youtrack.IssueLinkType{existing}, wantWarnings: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newLinkTypeTestResource(t, &linkTypeServer{types: tt.types})
+			schemaResp := testLinkTypeSchema(t, r)
+
+			plan := testLinkTypePlan(t, r, testLinkTypeModel(tt.adopt, nil))
+			// A create has no prior state: a null object of the same type.
+			empty := tfsdk.State{Schema: schemaResp.Schema, Raw: tftypesNullOf(plan)}
+
+			resp := resource.ModifyPlanResponse{Plan: plan}
+			r.ModifyPlan(context.Background(), resource.ModifyPlanRequest{Plan: plan, State: empty}, &resp)
+
+			if resp.Diagnostics.HasError() {
+				t.Fatalf("modify plan: %v", resp.Diagnostics)
+			}
+			helpers.AssertFieldEqual(t, "warnings", resp.Diagnostics.WarningsCount(), tt.wantWarnings)
+		})
+	}
+}
+
+func tftypesNullOf(plan tfsdk.Plan) tftypes.Value {
+	return tftypes.NewValue(plan.Raw.Type(), nil)
 }
