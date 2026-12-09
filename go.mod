@@ -1,6 +1,6 @@
 module github.com/elcait/terraform-provider-youtrack
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/elcait/youtrack-api-client v1.18.0
