@@ -9,7 +9,7 @@
 
 services:
   youtrack:
-    image: "jetbrains/youtrack:2026.3.22329"
+    image: "jetbrains/youtrack:2026.3.22418"
     ports:
       - "8080:8080"
     environment:
